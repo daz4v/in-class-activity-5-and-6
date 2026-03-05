@@ -26,6 +26,8 @@ variants:
       4. Acceptance criteria or next steps
       5. Labels (if applicable)
       
+      IMPORTANT: Use plain text only. Do NOT use emojis or special Unicode characters.
+      
       Format:
       [Title Line]
       
@@ -54,6 +56,8 @@ variants:
       4. Behavior changes (if any)
       5. Test plan or validation steps
       6. Risk assessment
+      
+      IMPORTANT: Use plain text only. Do NOT use emojis or special Unicode characters.
       
       Format:
       [Title Line]

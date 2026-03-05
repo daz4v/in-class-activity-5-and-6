@@ -427,16 +427,90 @@ class Agent:
                     return RunResult(False, "Could not determine current branch for PR")
                 current_branch = current_branch.strip()
                 
-                # If on main branch, create a feature branch automatically
+                # Check if git remote 'origin' exists
+                ok, remote_check = self.tools.run("git remote -v")
+                if not ok or "origin" not in remote_check:
+                    # Try to add origin automatically
+                    if self.github and self.github.owner and self.github.repo:
+                        git_url = f"https://github.com/{self.github.owner}/{self.github.repo}.git"
+                        if self.cfg.verbose:
+                            print(f"[Agent] Adding git remote origin: {git_url}")
+                        ok, msg = self.tools.run(f"git remote add origin {git_url}")
+                        if not ok and "already exists" not in msg:
+                            return RunResult(False, f"Failed to add git remote: {msg}")
+                    else:
+                        return RunResult(False, "Git remote 'origin' not configured. Run: git remote add origin <your-repo-url>")
+                
+                # Fetch from remote to ensure we have latest refs
+                if self.cfg.verbose:
+                    print(f"[Agent] Fetching from remote...")
+                ok, msg = self.tools.run("git fetch origin")
+                if not ok:
+                    return RunResult(False, f"Failed to fetch from remote. Make sure the repository exists on GitHub and you have access: {msg}")
+                
+                # Check if main exists on remote
+                ok, main_check = self.tools.run("git ls-remote --heads origin main")
+                if not ok or "main" not in main_check:
+                    return RunResult(False, "Branch 'main' does not exist on GitHub remote. Push your main branch first: git push -u origin main")
+                
+                # If on main branch, create a new feature branch automatically
                 if current_branch == "main":
-                    # Create feature branch name from draft title
-                    feature_branch = "feature/" + draft.title.lower()[:30].replace(" ", "-").replace("/", "-")
+                    # Ensure local main is up to date with remote
+                    if self.cfg.verbose:
+                        print(f"[Agent] Ensuring main is up to date...")
+                    ok, msg = self.tools.run("git pull origin main")
+                    if not ok and "Already up to date" not in msg:
+                        # Try reset if pull fails
+                        ok2, msg2 = self.tools.run("git reset --hard origin/main")
+                        if not ok2:
+                            return RunResult(False, f"Failed to sync with remote main: {msg}")
+                    
+                    # Create feature branch name from draft title - sanitize carefully
+                    import re
+                    sanitized = re.sub(r'[^a-z0-9\-_]', '-', draft.title.lower()[:30])
+                    sanitized = sanitized.strip('-').replace('--', '-')  # Clean up
+                    
+                    if not sanitized:
+                        return RunResult(False, f"Could not create valid branch name from title: '{draft.title}'")
+                    
+                    feature_branch = f"feature/{sanitized}"
+                    
+                    if self.cfg.verbose:
+                        print(f"[Agent] Creating branch: {feature_branch} from main")
+                    
                     ok, msg = self.tools.run(f"git checkout -b {feature_branch}")
                     if not ok:
-                        return RunResult(False, f"Failed to create feature branch: {msg}")
+                        return RunResult(False, f"Failed to create feature branch '{feature_branch}': {msg}")
+                    
+                    # Make an empty commit so there's something to push
+                    if self.cfg.verbose:
+                        print(f"[Agent] Creating empty commit...")
+                    ok, msg = self.tools.run(f'git commit --allow-empty -m "Initial commit for {feature_branch}"')
+                    if not ok:
+                        return RunResult(False, f"Failed to create commit: {msg}")
+                    
                     current_branch = feature_branch
-                    self._log(f"Created and switched to branch: {feature_branch}")
                 
+                # Check if branch exists on remote, if not push it
+                if self.cfg.verbose:
+                    print(f"[Agent] Checking if branch '{current_branch}' exists on remote...")
+                ok, verify_msg = self.tools.run(f"git ls-remote --heads origin {current_branch}")
+                
+                if not ok or current_branch not in verify_msg:
+                    if self.cfg.verbose:
+                        print(f"[Agent] Branch not on remote, pushing...")
+                    ok, msg = self.tools.run(f"git push -u origin {current_branch}")
+                    if not ok:
+                        return RunResult(False, f"Failed to push branch '{current_branch}' to GitHub: {msg}")
+                    if self.cfg.verbose:
+                        print(f"[Agent] Branch pushed successfully")
+                else:
+                    if self.cfg.verbose:
+                        print(f"[Agent] Branch already exists on remote")
+                
+                if self.cfg.verbose:
+                    print(f"[Agent] Creating PR with head='{current_branch}', base='main'")
+                    print(f"[Agent] Owner: {self.github.owner}, Repo: {self.github.repo}")
                 result = self.github.create_pull_request(draft.title, draft.body, current_branch)
                 if result:
                     approval.created_url = result.get("html_url")
