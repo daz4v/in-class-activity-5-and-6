@@ -538,7 +538,7 @@ class Agent:
 
         # Critique current issue
         prompt = self.prompt_manager.get_prompt(
-            "critique", "issue", title=title, body=body, draft_type="issue"
+            "critique", "default", title=title, body=body, draft_type="issue"
         )
         llm = OllamaLLM(
             model=self.cfg.model,
@@ -573,7 +573,7 @@ class Agent:
 
         # Critique current PR
         prompt = self.prompt_manager.get_prompt(
-            "critique", "pr", title=title, body=body, draft_type="pr"
+            "critique", "default", title=title, body=body, draft_type="pr"
         )
         llm = OllamaLLM(
             model=self.cfg.model,
