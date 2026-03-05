@@ -384,18 +384,15 @@ class Agent:
         return self.reviewer.review_changes(base_ref, commit_range)
 
     def draft_issue_or_pr(
-        self, review: Optional[CodeReview] = None, instruction: Optional[str] = None
+        self, draft_type: str = "issue", review: Optional[CodeReview] = None, instruction: Optional[str] = None
     ) -> tuple[ApprovalState, Optional[CodeReview]]:
         """Task 2: Draft Issue or PR with human approval."""
         # If no review provided, analyze current changes
         if review is None:
             review = self.review_changes()
 
-        # Plan what to do
-        action = self.planner.plan_action(review)
-
-        # Draft content based on action
-        if action == "pr":
+        # Draft content based on explicit type
+        if draft_type == "pr":
             draft = self.writer.draft_pr(review, instruction)
         else:
             draft = self.writer.draft_issue(review, instruction)
@@ -424,7 +421,23 @@ class Agent:
                     return RunResult(True, f"Issue created: {approval.created_url}")
                 return RunResult(False, "Failed to create issue (no response from GitHub)")
             else:
-                result = self.github.create_pull_request(draft.title, draft.body, "feature-branch")
+                # Use current branch for PR head
+                ok, current_branch = self.tools.git_get_current_branch()
+                if not ok or not current_branch:
+                    return RunResult(False, "Could not determine current branch for PR")
+                current_branch = current_branch.strip()
+                
+                # If on main branch, create a feature branch automatically
+                if current_branch == "main":
+                    # Create feature branch name from draft title
+                    feature_branch = "feature/" + draft.title.lower()[:30].replace(" ", "-").replace("/", "-")
+                    ok, msg = self.tools.run(f"git checkout -b {feature_branch}")
+                    if not ok:
+                        return RunResult(False, f"Failed to create feature branch: {msg}")
+                    current_branch = feature_branch
+                    self._log(f"Created and switched to branch: {feature_branch}")
+                
+                result = self.github.create_pull_request(draft.title, draft.body, current_branch)
                 if result:
                     approval.created_url = result.get("html_url")
                     return RunResult(True, f"PR created: {approval.created_url}")

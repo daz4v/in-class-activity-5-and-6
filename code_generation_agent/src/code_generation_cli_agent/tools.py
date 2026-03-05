@@ -118,15 +118,19 @@ class GitHubTools:
     ) -> Optional[dict]:
         """Create a GitHub pull request."""
         payload = {"title": title, "body": body, "head": head, "base": base}
-        resp = requests.post(
-            f"{self.base_url}/pulls",
-            headers=self.headers,
-            json=payload,
-            timeout=10,
-        )
-        if resp.status_code == 201:
-            return resp.json()
-        return None
+        try:
+            resp = requests.post(
+                f"{self.base_url}/pulls",
+                headers=self.headers,
+                json=payload,
+                timeout=10,
+            )
+            if resp.status_code == 201:
+                return resp.json()
+            else:
+                raise RuntimeError(f"GitHub API error ({resp.status_code}): {resp.text}")
+        except Exception as e:
+            raise RuntimeError(f"Failed to create PR: {e}")
 
     def update_issue(self, issue_number: int, title: str = None, body: str = None) -> Optional[dict]:
         """Update an existing issue."""

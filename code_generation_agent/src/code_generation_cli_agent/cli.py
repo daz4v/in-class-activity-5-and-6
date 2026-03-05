@@ -194,7 +194,7 @@ def run(argv: list[str] | None = None) -> int:
 
         elif args.cmd == "draft":
             # Task 2: Draft Issue or PR
-            approval, _ = agent.draft_issue_or_pr(instruction=args.instruction)
+            approval, _ = agent.draft_issue_or_pr(draft_type=args.type, instruction=args.instruction)
             draft_id = approval.draft_id
             display_draft(approval.draft_content, approval.reflection, draft_id)
             return 0
