@@ -17,7 +17,7 @@ class Tools:
             raise ValueError("Unsafe path traversal blocked.")
         return p
 
-    def read(self, rel_path: str, max_chars: int = 20000) -> str:
+    def read(self, rel_path: str, max_chars: int = 100000) -> str:
         p = self._safe(rel_path)
         if not p.exists():
             return ""
@@ -29,17 +29,21 @@ class Tools:
         p.write_text(content, encoding="utf-8")
 
     def run(self, cmd: str, timeout_s: int = 600) -> Tuple[bool, str]:
+        # Use explicit encoding and error handling to avoid UnicodeDecodeError
         proc = subprocess.run(
             cmd,
             cwd=self.repo_path,
             shell=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
         out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
         out = (out.strip() or "[NO OUTPUT]")
-        return proc.returncode == 0, out[:50000]
+        # return full output (no truncation) so caller can decide what to display
+        return proc.returncode == 0, out
 
     def git_diff(self, base_ref: str = "main", commit_range: Optional[str] = None) -> Tuple[bool, str]:
         """Get git diff for changes."""
@@ -95,15 +99,19 @@ class GitHubTools:
         payload = {"title": title, "body": body}
         if labels:
             payload["labels"] = labels
-        resp = requests.post(
-            f"{self.base_url}/issues",
-            headers=self.headers,
-            json=payload,
-            timeout=10,
-        )
-        if resp.status_code == 201:
-            return resp.json()
-        return None
+        try:
+            resp = requests.post(
+                f"{self.base_url}/issues",
+                headers=self.headers,
+                json=payload,
+                timeout=10,
+            )
+            if resp.status_code == 201:
+                return resp.json()
+            else:
+                raise RuntimeError(f"GitHub API error ({resp.status_code}): {resp.text}")
+        except Exception as e:
+            raise RuntimeError(f"Failed to create issue: {e}")
 
     def create_pull_request(
         self, title: str, body: str, head: str, base: str = "main"

@@ -53,7 +53,7 @@ class Reviewer:
         prompt = self.prompt_manager.get_prompt(
             "review",
             "default",
-            diff=diff_output[:3000],
+            diff=diff_output,
             files=files_summary,
         )
         self._log("Sending diff to LLM for analysis...")
@@ -72,7 +72,7 @@ class Reviewer:
         recommendation = "nothing"
         issues = []
         improvements = []
-        summary = response[:200]
+        summary = response
 
         for line in lines:
             l = line.lower()
@@ -211,13 +211,69 @@ class Writer:
 
 
 class Gatekeeper:
-    """Verifies safety and enforces human approval."""
+    """Verifies safety and enforces human approval.
 
-    def __init__(self, llm_gen, prompt_manager: PromptManager, verbose: bool = False):
+    Approvals are persisted to a JSON file located inside the repository the
+    agent is operating on. The Gatekeeper must therefore know the repo path.
+    """
+
+    STORAGE_FILENAME = ".cca_approvals.json"
+
+    def __init__(self, llm_gen, prompt_manager: PromptManager, repo_path: Path, verbose: bool = False):
         self.llm_gen = llm_gen
         self.prompt_manager = prompt_manager
+        self.repo_path = repo_path.resolve()
         self.verbose = verbose
         self.pending_approvals: dict[str, ApprovalState] = {}
+        # load from disk if present
+        self._load_storage()
+
+    def _storage_path(self) -> Path:
+        # store in the root of the target repo
+        return self.repo_path / self.STORAGE_FILENAME
+
+    def _load_storage(self):
+        path = self._storage_path()
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+                for did, info in data.items():
+                    # reconstruct ApprovalState
+                    draft = DraftContent(**info.get("draft_content", {}))
+                    reflection = ReflectionVeredict(**info.get("reflection", {}))
+                    approval = ApprovalState(
+                        draft_id=did,
+                        draft_content=draft,
+                        reflection=reflection,
+                        user_approved=info.get("user_approved", False),
+                        created_url=info.get("created_url"),
+                    )
+                    self.pending_approvals[did] = approval
+            except Exception:
+                # corrupted file – ignore
+                pass
+
+    def _save_storage(self):
+        path = self._storage_path()
+        serialized = {}
+        for did, approval in self.pending_approvals.items():
+            serialized[did] = {
+                "draft_content": {
+                    "title": approval.draft_content.title,
+                    "body": approval.draft_content.body,
+                    "draft_type": approval.draft_content.draft_type,
+                    "is_approved": approval.draft_content.is_approved,
+                },
+                "reflection": {
+                    "passed": approval.reflection.passed if approval.reflection else False,
+                    "issues": approval.reflection.issues if approval.reflection else [],
+                    "suggestions": approval.reflection.suggestions if approval.reflection else [],
+                    "evidence": approval.reflection.evidence if approval.reflection else "",
+                },
+                "user_approved": approval.user_approved,
+                "created_url": approval.created_url,
+            }
+        path.write_text(json.dumps(serialized), encoding="utf-8")
 
     def _log(self, msg: str):
         if self.verbose:
@@ -241,7 +297,7 @@ class Gatekeeper:
             passed=passed,
             issues=issues,
             suggestions=suggestions,
-            evidence=response[:500],
+            evidence=response,
         )
 
         status = "PASS" if passed else "FAIL"
@@ -256,6 +312,7 @@ class Gatekeeper:
         )
         self.pending_approvals[draft_id] = approval
         self._log(f"Draft stored: {draft_id}")
+        self._save_storage()
         return approval
 
     def approve_draft(self, draft_id: str) -> Optional[ApprovalState]:
@@ -265,6 +322,7 @@ class Gatekeeper:
         approval = self.pending_approvals[draft_id]
         approval.user_approved = True
         self._log(f"Draft {draft_id} approved by user.")
+        self._save_storage()
         return approval
 
     def reject_draft(self, draft_id: str):
@@ -272,6 +330,7 @@ class Gatekeeper:
         if draft_id in self.pending_approvals:
             del self.pending_approvals[draft_id]
             self._log(f"Draft {draft_id} rejected. No changes made.")
+            self._save_storage()
 
     def _parse_critique_response(self, response: str) -> tuple[bool, list[str], list[str]]:
         """Parse critique response."""
@@ -312,7 +371,8 @@ class Agent:
         self.reviewer = Reviewer(llm_gen, self.prompt_manager, self.tools, cfg.verbose)
         self.planner = Planner(llm_gen, self.prompt_manager, cfg.verbose)
         self.writer = Writer(llm_gen, self.prompt_manager, cfg.verbose)
-        self.gatekeeper = Gatekeeper(llm_gen, self.prompt_manager, cfg.verbose)
+        # pass repo_path so Gatekeeper can persist in the correct repository
+        self.gatekeeper = Gatekeeper(llm_gen, self.prompt_manager, self.repo, cfg.verbose)
 
         # GitHub API (optional)
         self.github = None
@@ -356,18 +416,21 @@ class Agent:
             return RunResult(False, "GitHub not configured")
 
         draft = approval.draft_content
-        if draft.draft_type == "issue":
-            result = self.github.create_issue(draft.title, draft.body)
-            if result:
-                approval.created_url = result.get("html_url")
-                return RunResult(True, f"Issue created: {approval.created_url}")
-            return RunResult(False, "Failed to create issue")
-        else:
-            result = self.github.create_pull_request(draft.title, draft.body, "feature-branch")
-            if result:
-                approval.created_url = result.get("html_url")
-                return RunResult(True, f"PR created: {approval.created_url}")
-            return RunResult(False, "Failed to create PR")
+        try:
+            if draft.draft_type == "issue":
+                result = self.github.create_issue(draft.title, draft.body)
+                if result:
+                    approval.created_url = result.get("html_url")
+                    return RunResult(True, f"Issue created: {approval.created_url}")
+                return RunResult(False, "Failed to create issue (no response from GitHub)")
+            else:
+                result = self.github.create_pull_request(draft.title, draft.body, "feature-branch")
+                if result:
+                    approval.created_url = result.get("html_url")
+                    return RunResult(True, f"PR created: {approval.created_url}")
+                return RunResult(False, "Failed to create PR (no response from GitHub)")
+        except Exception as e:
+            return RunResult(False, str(e))
 
     def reject_draft(self, draft_id: str) -> RunResult:
         """User rejects draft."""

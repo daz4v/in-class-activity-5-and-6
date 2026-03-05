@@ -9,9 +9,9 @@ from .agent import Agent
 from .types import AgentConfig
 from .utils import ensure_repo_path
 
-DEFAULT_MODEL = "llama2"
+DEFAULT_MODEL = "devstral-small-2:24b-cloud"
 DEFAULT_HOST = "http://localhost:11434"
-VERSION = "1.0.0"
+VERSION = "0.5.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -117,9 +117,8 @@ def display_code_review(review) -> None:
     print()
 
 
-def display_draft(draft, reflection) -> str:
-    """Display draft and get approval. Returns draft_id."""
-    draft_id = os.urandom(4).hex()
+def display_draft(draft, reflection, draft_id: str) -> None:
+    """Display draft and get approval. Uses provided draft_id."""
     print("\n" + "=" * 70)
     print(f"[Writer] {draft.draft_type.upper()} Draft Created (ID: {draft_id})")
     print("=" * 70)
@@ -142,12 +141,10 @@ def display_draft(draft, reflection) -> str:
         for sugg in reflection.suggestions:
             print(f"  • {sugg}")
 
-    print(f"\nToApprove or Reject this draft, use:")
+    print(f"\nTo approve or reject this draft, use:")
     print(f"  agent approve --draft {draft_id} --yes")
     print(f"  agent approve --draft {draft_id} --no")
     print()
-
-    return draft_id
 
 
 def display_improvement(critique, improved_draft) -> None:
@@ -198,11 +195,8 @@ def run(argv: list[str] | None = None) -> int:
         elif args.cmd == "draft":
             # Task 2: Draft Issue or PR
             approval, _ = agent.draft_issue_or_pr(instruction=args.instruction)
-            draft_id = display_draft(approval.draft_content, approval.reflection)
-
-            # Store draft_id for approval step
-            agent.gatekeeper.pending_approvals[draft_id] = approval
-
+            draft_id = approval.draft_id
+            display_draft(approval.draft_content, approval.reflection, draft_id)
             return 0
 
         elif args.cmd == "approve":
